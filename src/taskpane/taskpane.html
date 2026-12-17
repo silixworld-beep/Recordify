@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="X-UA-Compatible" content="IE=Edge" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hindi Call Summarizer</title>
+  <link rel="icon" type="image/png" href="assets/icon-32.png" />
+  <script type="text/javascript" src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="app-header">
+      <div class="brand">
+        <img src="assets/icon-32.png" alt="Call Summarizer" class="brand-icon" />
+        <div>
+          <h1 class="brand-title">Call Summarizer</h1>
+          <p class="brand-subtitle">Hindi / Hinglish Speakerphone AI</p>
+        </div>
+      </div>
+      <div class="status-pills">
+        <span id="backendStatusPill" class="pill pill-neutral" title="Backend API status">
+          Checking API...
+        </span>
+      </div>
+    </header>
+
+    <!-- Settings Bar -->
+    <section class="card settings-card" aria-label="Settings">
+      <div class="card-header-row">
+        <span class="section-label">Settings</span>
+        <button id="toggleSettingsBtn" type="button" class="link-btn" aria-expanded="true">
+          Hide
+        </button>
+      </div>
+
+      <div id="settingsBody" class="settings-body">
+        <div class="settings-grid">
+          <div class="field-group">
+            <label for="phoneColPreset" class="field-label">Phone Number Col</label>
+            <div class="inline-col-control">
+              <select id="phoneColPreset" class="select-input">
+                <option value="A">Col A</option>
+                <option value="B">Col B</option>
+                <option value="C">Col C</option>
+                <option value="D">Col D</option>
+                <option value="__CUSTOM__">Custom...</option>
+                <option value="__SELECTED_ROW__">Use Currently Selected Row</option>
+              </select>
+              <input
+                id="phoneColCustom"
+                type="text"
+                maxlength="3"
+                class="text-input col-letter-input hidden"
+                placeholder="A"
+                aria-label="Custom Phone Column Letter"
+              />
+            </div>
+          </div>
+
+          <div class="field-group">
+            <label for="summaryColPreset" class="field-label">Summary Start Col</label>
+            <div class="inline-col-control">
+              <select id="summaryColPreset" class="select-input">
+                <option value="B">Col B</option>
+                <option value="C">Col C</option>
+                <option value="D">Col D</option>
+                <option value="E">Col E</option>
+                <option value="__CUSTOM__">Custom...</option>
+                <option value="__SELECTED_COL__">Use Currently Selected Column</option>
+              </select>
+              <input
+                id="summaryColCustom"
+                type="text"
+                maxlength="3"
+                class="text-input col-letter-input hidden"
+                placeholder="C"
+                aria-label="Custom Summary Start Column Letter"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div class="field-group">
+          <span class="field-label">Summary Language</span>
+          <div id="languageToggle" class="segmented-control" role="group" aria-label="Summary Language">
+            <button type="button" class="seg-btn active" data-lang="English">English</button>
+            <button type="button" class="seg-btn" data-lang="Hindi">Hindi</button>
+            <button type="button" class="seg-btn" data-lang="Hinglish">Hinglish</button>
+          </div>
+        </div>
+
+        <div class="settings-row-split">
+          <div class="field-group flex-1">
+            <label for="pipelineSelect" class="field-label">Analysis Pipeline</label>
+            <select id="pipelineSelect" class="select-input">
+              <option value="auto">Free Hybrid (Auto)</option>
+              <option value="hybrid">Local Whisper + Free Text</option>
+              <option value="gemini-audio">Gemini Audio Direct</option>
+            </select>
+          </div>
+
+          <div class="field-group flex-1">
+            <label for="modelSelect" class="field-label">Gemini Model</label>
+            <select id="modelSelect" class="select-input">
+              <option value="gemini-3.8-flash">gemini-3.8-flash (Default)</option>
+              <option value="gemini-4-hydrogen">gemini-4-hydrogen</option>
+              <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite (Fast)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="field-group">
+          <span class="field-label">Write Mode</span>
+          <label class="mode-switch" for="reviewModeToggle">
+            <input id="reviewModeToggle" type="checkbox" checked />
+            <span class="switch-track"><span class="switch-thumb"></span></span>
+            <span id="reviewModeLabel" class="mode-label">Review Before Writing</span>
+          </label>
+        </div>
+      </div>
+    </section>
+
+    <!-- Phone Number Section -->
+    <section class="card phone-card">
+      <div class="card-header-row">
+        <label for="phoneNumberInput" class="section-label">Phone Number</label>
+        <div class="row-context-wrap">
+          <span id="excelContextBadge" class="context-badge">Excel: Connecting...</span>
+          <button id="syncPhoneBtn" type="button" class="icon-btn" title="Read from currently selected Excel row">
+            Sync
+          </button>
+        </div>
+      </div>
+
+      <div class="phone-input-wrap">
+        <input
+          id="phoneNumberInput"
+          type="tel"
+          class="text-input phone-input"
+          placeholder="Auto-filled from Excel or paste number..."
+          autocomplete="off"
+        />
+        <button id="clearPhoneBtn" type="button" class="clear-btn hidden" title="Clear phone number" aria-label="Clear phone number">
+          &times;
+        </button>
+      </div>
+      <div id="normalizedPhoneHint" class="field-hint">
+        Duplicates matched automatically (ignores spaces, dashes, +91, leading 0).
+      </div>
+    </section>
+
+    <!-- Recorder Section -->
+    <section class="card recorder-card">
+      <button id="recordBtn" type="button" class="record-btn state-idle">
+        <span class="record-dot" aria-hidden="true"></span>
+        <span id="recordBtnText">Start Recording</span>
+      </button>
+
+      <div class="recorder-telemetry">
+        <div class="timer-block">
+          <span class="telemetry-label">Duration</span>
+          <span id="timerDisplay" class="timer-value">00:00</span>
+        </div>
+
+        <div class="meter-block">
+          <div class="meter-header">
+            <span class="telemetry-label">Mic Level</span>
+            <span id="micLevelPct" class="telemetry-pct">0%</span>
+          </div>
+          <div class="meter-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+            <div id="micLevelBar" class="meter-fill"></div>
+          </div>
+        </div>
+
+        <button id="cancelRecordBtn" type="button" class="cancel-btn hidden">
+          Cancel
+        </button>
+      </div>
+    </section>
+
+    <!-- Status / Alert Banner -->
+    <div id="statusBanner" class="status-banner hidden" role="status" aria-live="polite"></div>
+
+    <!-- Preview & Write Section -->
+    <section id="previewCard" class="card preview-card hidden" aria-label="Call Summary Preview">
+      <div class="card-header-row">
+        <span class="section-label">Call Analysis Preview</span>
+        <span id="conversationBadge" class="pill pill-success">Connected</span>
+      </div>
+
+      <div class="field-group">
+        <label for="statusSelect" class="field-label">Detected Status</label>
+        <select id="statusSelect" class="select-input">
+          <option value="Connected">Connected (Write Summary)</option>
+          <option value="No Answer">No Answer</option>
+          <option value="Busy">Busy</option>
+          <option value="Switched Off">Switched Off</option>
+          <option value="Not Reachable">Not Reachable</option>
+          <option value="Call Back Later">Call Back Later</option>
+          <option value="Voicemail">Voicemail</option>
+          <option value="Wrong Number">Wrong Number</option>
+          <option value="">Leave Blank (Dropdown Only)</option>
+        </select>
+      </div>
+
+      <div id="summaryEditorGroup" class="field-group">
+        <label for="summaryTextarea" class="field-label">Summary (Editable)</label>
+        <textarea
+          id="summaryTextarea"
+          rows="3"
+          class="textarea-input"
+          placeholder="Call summary will appear here..."
+        ></textarea>
+      </div>
+
+      <div id="actionItemGroup" class="field-group">
+        <label for="actionItemInput" class="field-label">Action Item (Optional)</label>
+        <input
+          id="actionItemInput"
+          type="text"
+          class="text-input"
+          placeholder="Optional next step..."
+        />
+      </div>
+
+      <div id="excelOutputPreview" class="excel-preview-box"></div>
+
+      <button id="writeExcelBtn" type="button" class="primary-btn">
+        Write to Excel
+      </button>
+    </section>
+
+    <!-- Recent Log -->
+    <section id="recentLogCard" class="card recent-card hidden">
+      <div class="card-header-row">
+        <span class="section-label">Last Excel Update</span>
+      </div>
+      <div id="recentLogText" class="recent-text"></div>
+    </section>
+  </div>
+</body>
+</html>
