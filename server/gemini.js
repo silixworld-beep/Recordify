@@ -274,6 +274,66 @@ async function callGroqTextSummarizer({ prompt, groqApiKey, timeoutMs = 15000 })
   return normalizeAnalysisResult(JSON.parse(content));
 }
 
+async function callGroqAudioTranscription({
+  audioBuffer,
+  mimeType = "audio/wav",
+  groqApiKey,
+  timeoutMs = 20000,
+}) {
+  const ext = mimeType === "audio/ogg" ? "ogg" : "wav";
+  const form = new FormData();
+  form.append("file", new Blob([audioBuffer], { type: mimeType }), `call.${ext}`);
+  form.append("model", "whisper-large-v3-turbo");
+  form.append("response_format", "verbose_json");
+
+  const response = await fetch(
+    "https://api.groq.com/openai/v1/audio/transcriptions",
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${groqApiKey}`,
+      },
+      body: form,
+      signal: AbortSignal.timeout(timeoutMs),
+    }
+  );
+
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const err = new Error(
+      data?.error?.message || `Groq Whisper HTTP ${response.status}`
+    );
+    err.status = response.status;
+    throw err;
+  }
+
+  const rawSegments = Array.isArray(data.segments) ? data.segments : [];
+  let speechDurationSec = 0;
+  const segments = rawSegments
+    .filter((s) => (s.text || "").trim())
+    .map((s) => {
+      const start = Number(s.start || 0);
+      const end = Number(s.end || 0);
+      speechDurationSec += Math.max(0, end - start);
+      return {
+        start: Number(start.toFixed(2)),
+        end: Number(end.toFixed(2)),
+        text: String(s.text).trim(),
+        noSpeechProb: Number(s.no_speech_prob || 0),
+      };
+    });
+
+  return {
+    transcript: String(data.text || "").trim(),
+    detectedLanguage: data.language || "unknown",
+    durationSec: Number(Number(data.duration || 0).toFixed(2)),
+    speechDurationSec: Number(speechDurationSec.toFixed(2)),
+    rms: null,
+    segmentCount: segments.length,
+    segments,
+  };
+}
+
 async function summarizeTranscriptWithCloudOrOffline({
   transcription,
   language = "English",
@@ -467,4 +527,5 @@ module.exports = {
   analyzeCallAudio,
   analyzeCallAudioWithMeta,
   summarizeTranscriptWithCloudOrOffline,
+  callGroqAudioTranscription,
 };

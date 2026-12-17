@@ -137,7 +137,12 @@ function getConfig() {
 
   const defaultModel = resolveModel(null, process.env.GEMINI_MODEL) || DEFAULT_MODEL;
   const defaultPipeline = resolvePipeline(null, process.env.ANALYSIS_MODE) || "auto";
-  const port = Number(process.env.BACKEND_PORT || 3001);
+  const port = Number(process.env.PORT || process.env.BACKEND_PORT || 3001);
+  const host =
+    process.env.HOST ||
+    (process.env.RENDER || process.env.PORT || process.env.NODE_ENV === "production"
+      ? "0.0.0.0"
+      : "127.0.0.1");
   const maxAudioMb = Number(process.env.MAX_AUDIO_MB || 25);
   const geminiTimeoutMs = Number(
     process.env.GEMINI_TIMEOUT_MS || DEFAULT_GEMINI_TIMEOUT_MS
@@ -158,6 +163,7 @@ function getConfig() {
     pythonBin: resolvePythonBin(),
     whisperModel: (process.env.WHISPER_MODEL || "small").trim() || "small",
     whisperLanguage: (process.env.WHISPER_LANGUAGE || "auto").trim() || "auto",
+    host,
     port: Number.isFinite(port) && port > 0 ? port : 3001,
     maxAudioBytes:
       (Number.isFinite(maxAudioMb) && maxAudioMb > 0 ? maxAudioMb : 25) * 1024 * 1024,

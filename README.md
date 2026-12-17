@@ -180,15 +180,37 @@ Option B — **Manual Upload in Excel on the Web** (works reliably across any Mi
 
 ---
 
+### 4. Hosting on Render (`render.com`)
+
+A `render.yaml` Blueprint is included. In Render Web Service settings:
+
+- **Build Command**: `npm install && npm run build`
+- **Start Command**: `npm run start:prod` *(or `npm start` — it auto-detects Render/Linux and starts the production server without Excel desktop sideloading)*
+- **Health Check Path**: `/api/health`
+- **Environment Variables**:
+  - `NODE_ENV=production`
+  - `GEMINI_API_KEY=<your-free-gemini-key>`
+  - *(Optional for extra free audio quota on Render Free Tier 512 MB RAM)* `GROQ_API_KEY=<your-free-groq-key>` (uses Groq `whisper-large-v3-turbo` + `llama-3.3-70b-versatile` automatically as backup)
+
+Once deployed at `https://<your-app>.onrender.com`, download your hosted manifest directly from:
+```text
+https://<your-app>.onrender.com/manifest.xml
+```
+*(The server automatically rewrites `https://localhost:3000` URLs in `manifest.xml` to your Render HTTPS domain.)* Upload that `manifest.xml` in Excel Desktop or Excel on the Web.
+
+---
+
 ## Available npm Scripts
 
 | Script | Purpose |
 | :--- | :--- |
-| `npm start` | Starts Express backend + HTTPS task pane + sideloads into Excel |
+| `npm start` | Locally: starts backend + HTTPS task pane + sideloads Excel. On Render/Linux: runs production server |
+| `npm run start:prod` | Production server serving built `dist/` + `/api/*` + dynamic `/manifest.xml` |
 | `npm run start:desktop` | Explicitly sideloads into Excel Desktop |
 | `npm run start:web` | Explicitly sideloads into Excel on the Web |
 | `npm run stop` | Stops debugging and unregisters sideloaded add-in |
 | `npm run dev` | Starts backend (`3001`) + HTTPS task pane (`3000`) without sideloading |
+| `npm run setup:whisper` | Creates `.venv` and installs Python `faster-whisper` for free local transcription |
 | `npm run certs` | Installs and trusts local `office-addin-dev-certs` SSL certificate |
 | `npm run validate` | Validates `manifest.xml` against Office Add-in schema |
 | `npm run build` | Builds production task pane bundle into `dist/` |

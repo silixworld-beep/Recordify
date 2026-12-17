@@ -13,11 +13,13 @@
     "dev-server": "npm run dev",
     "certs": "office-addin-dev-certs install",
     "certs:verify": "office-addin-dev-certs verify",
-    "start": "office-addin-debugging start manifest.xml --dev-server \"npm run dev\" --dev-server-port 3000",
+    "start": "node scripts/start.js",
+    "start:local": "office-addin-debugging start manifest.xml --dev-server \"npm run dev\" --dev-server-port 3000",
     "start:desktop": "office-addin-debugging start manifest.xml desktop --dev-server \"npm run dev\" --dev-server-port 3000",
     "start:web": "office-addin-debugging start manifest.xml web --dev-server \"npm run dev\" --dev-server-port 3000",
     "stop": "office-addin-debugging stop manifest.xml",
     "serve:prod": "node server/index.js --serve-static",
+    "start:prod": "node server/index.js --serve-static",
     "validate": "office-addin-manifest validate manifest.xml",
     "test": "node --test tests/*.test.js tests/*.test.mjs"
   },
@@ -25,27 +27,27 @@
     "dev_server_port": 3000
   },
   "dependencies": {
-    "@google/genai": "^1.0.0",
-    "cors": "^2.8.5",
-    "dotenv": "^16.4.7",
-    "express": "^4.21.2",
-    "multer": "^2.0.0"
-  },
-  "devDependencies": {
     "@babel/core": "^7.26.0",
     "@babel/preset-env": "^7.26.0",
+    "@google/genai": "^1.0.0",
     "babel-loader": "^9.2.1",
-    "concurrently": "^9.1.2",
     "copy-webpack-plugin": "^12.0.0",
+    "cors": "^2.8.5",
     "css-loader": "^7.1.2",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
     "html-loader": "^5.1.0",
     "html-webpack-plugin": "^5.6.3",
+    "multer": "^2.0.0",
+    "style-loader": "^4.0.0",
+    "webpack": "^5.97.1",
+    "webpack-cli": "^6.0.1"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2",
     "office-addin-debugging": "^7.0.1",
     "office-addin-dev-certs": "^3.0.1",
     "office-addin-manifest": "^3.0.1",
-    "style-loader": "^4.0.0",
-    "webpack": "^5.97.1",
-    "webpack-cli": "^6.0.1",
     "webpack-dev-server": "^5.2.0"
   }
 }

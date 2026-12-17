@@ -496,3 +496,20 @@ test("hybrid pipeline uses 0 cloud calls on silence, text-only Gemini on speech,
     }
   );
 });
+
+test("GET /manifest.xml dynamically rewrites localhost URLs for hosted HTTPS domains", async () => {
+  await withTestServer({ geminiApiKey: "test-key", serveStatic: true }, async (baseUrl) => {
+    const res = await fetch(`${baseUrl}/manifest.xml`, {
+      headers: {
+        "x-forwarded-host": "excel-call-summarizer.onrender.com",
+        "x-forwarded-proto": "https",
+      },
+    });
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get("content-type"), /application\/xml/);
+    const xml = await res.text();
+    assert.match(xml, /https:\/\/excel-call-summarizer\.onrender\.com\/taskpane\.html/);
+    assert.match(xml, /https:\/\/excel-call-summarizer\.onrender\.com\/assets\/icon-64\.png/);
+    assert.doesNotMatch(xml, /https:\/\/localhost:3000/);
+  });
+});

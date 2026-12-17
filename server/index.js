@@ -15,6 +15,7 @@ const {
 } = require("./config");
 const {
   analyzeCallAudioWithMeta,
+  callGroqAudioTranscription,
   summarizeTranscriptWithCloudOrOffline,
 } = require("./gemini");
 const {
@@ -25,6 +26,7 @@ const {
 function createApp(options = {}) {
   const config = getConfig();
   const app = express();
+  app.set("trust proxy", 1);
 
   const upload = multer({
     storage: multer.memoryStorage(),
@@ -108,7 +110,13 @@ function createApp(options = {}) {
             : "gemini-audio"
           : resolvedPipelinePref;
 
-      if (activePipeline === "gemini-audio" && apiKeys.length === 0 && !options.aiClient) {
+      const groqApiKey = options.groqApiKey ?? current.groqApiKey;
+      if (
+        activePipeline === "gemini-audio" &&
+        apiKeys.length === 0 &&
+        !groqApiKey &&
+        !options.aiClient
+      ) {
         return res.status(503).json({
           error:
             "GEMINI_API_KEY is not configured. Copy .env.example to .env and add your Gemini API key.",
@@ -216,23 +224,53 @@ function createApp(options = {}) {
         modelUsed = hybridOut.modelUsed;
         fallbackUsed = hybridOut.fallbackUsed;
       } else {
-        const metaResult = await analyzeCallAudioWithMeta({
-          audioBuffer,
-          mimeType,
-          language,
-          model,
-          phoneNumber: req.body?.phoneNumber || "",
-          apiKey,
-          apiKeys,
-          aiClient: options.aiClient,
-          timeoutMs: options.geminiTimeoutMs ?? current.geminiTimeoutMs,
-          enableFallback:
-            options.enableFallback ??
-            (options.aiClient ? false : current.enableModelFallback),
-        });
-        result = metaResult.analysis;
-        modelUsed = metaResult.modelUsed;
-        fallbackUsed = metaResult.fallbackUsed;
+        try {
+          if (apiKeys.length === 0 && !options.aiClient && groqApiKey) {
+            throw new Error("No Gemini key configured; falling back to Groq.");
+          }
+          const metaResult = await analyzeCallAudioWithMeta({
+            audioBuffer,
+            mimeType,
+            language,
+            model,
+            phoneNumber: req.body?.phoneNumber || "",
+            apiKey,
+            apiKeys,
+            aiClient: options.aiClient,
+            timeoutMs: options.geminiTimeoutMs ?? current.geminiTimeoutMs,
+            enableFallback:
+              options.enableFallback ??
+              (options.aiClient ? false : current.enableModelFallback),
+          });
+          result = metaResult.analysis;
+          modelUsed = metaResult.modelUsed;
+          fallbackUsed = metaResult.fallbackUsed;
+        } catch (geminiErr) {
+          if (!groqApiKey || options.aiClient) {
+            throw geminiErr;
+          }
+          console.warn(
+            `[Cloud Groq Fallback] Gemini audio failed (${geminiErr?.message}); using Groq Whisper...`
+          );
+          const transcription = await callGroqAudioTranscription({
+            audioBuffer,
+            mimeType,
+            groqApiKey,
+          });
+          const hybridOut = await summarizeTranscriptWithCloudOrOffline({
+            transcription,
+            language,
+            phoneNumber: req.body?.phoneNumber || "",
+            requestedModel: model,
+            apiKeys,
+            groqApiKey,
+            timeoutMs: options.geminiTimeoutMs ?? current.geminiTimeoutMs,
+            enableFallback: true,
+          });
+          result = hybridOut.analysis;
+          modelUsed = `groq-whisper+${hybridOut.modelUsed.replace(/^whisper\+/, "")}`;
+          fallbackUsed = true;
+        }
       }
 
       console.log(
@@ -258,9 +296,42 @@ function createApp(options = {}) {
     }
   });
 
-  if (options.serveStatic || process.argv.includes("--serve-static")) {
+  const shouldServeStatic =
+    Boolean(options.serveStatic) ||
+    process.argv.includes("--serve-static") ||
+    process.env.SERVE_STATIC === "true" ||
+    process.env.RENDER === "true" ||
+    process.env.NODE_ENV === "production";
+
+  const rootManifestPath = path.resolve(__dirname, "..", "manifest.xml");
+  app.get("/manifest.xml", (req, res) => {
+    if (!fs.existsSync(rootManifestPath)) {
+      return res.status(404).send("manifest.xml not found");
+    }
+    let xml = fs.readFileSync(rootManifestPath, "utf8");
+    const host = (req.get("x-forwarded-host") || req.get("host") || "").trim();
+    if (host && !/^localhost(:3000)?$/i.test(host)) {
+      const forwardedProto = (req.get("x-forwarded-proto") || req.protocol || "https")
+        .split(",")[0]
+        .trim();
+      const proto = host.startsWith("localhost") ? forwardedProto : "https";
+      const origin = `${proto}://${host}`;
+      xml = xml.replace(/https:\/\/localhost:3000/g, origin);
+    }
+    res.setHeader("Content-Type", "application/xml; charset=utf-8");
+    return res.send(xml);
+  });
+
+  if (shouldServeStatic) {
     const distDir = path.resolve(__dirname, "..", "dist");
     if (fs.existsSync(distDir)) {
+      app.get("/", (_req, res) => {
+        const indexHtml = path.join(distDir, "taskpane.html");
+        if (fs.existsSync(indexHtml)) {
+          return res.sendFile(indexHtml);
+        }
+        return res.redirect("/api/health");
+      });
       app.use(express.static(distDir));
     }
   }
@@ -282,19 +353,23 @@ function createApp(options = {}) {
   return app;
 }
 
-if (require.main === module) {
+function startServer(options = {}) {
   const config = getConfig();
-  const app = createApp();
-  app.listen(config.port, "127.0.0.1", () => {
+  const app = createApp(options);
+  return app.listen(config.port, config.host, () => {
     console.log(
-      `[CallSummarizer Backend] Listening on http://127.0.0.1:${config.port} (whisper=${isLocalWhisperConfigured() ? config.whisperModel : "not installed"}, defaultModel=${config.defaultModel})`
+      `[CallSummarizer Backend] Listening on http://${config.host}:${config.port} (whisper=${isLocalWhisperConfigured() ? config.whisperModel : "not installed"}, defaultModel=${config.defaultModel})`
     );
-    if (!config.geminiApiKey && !isLocalWhisperConfigured()) {
+    if (!config.geminiApiKey && !config.groqApiKey && !isLocalWhisperConfigured()) {
       console.warn(
-        "[CallSummarizer Backend] WARNING: Neither GEMINI_API_KEY nor local Whisper is configured."
+        "[CallSummarizer Backend] WARNING: Neither GEMINI_API_KEY, GROQ_API_KEY, nor local Whisper is configured."
       );
     }
   });
 }
 
-module.exports = { createApp };
+if (require.main === module) {
+  startServer();
+}
+
+module.exports = { createApp, startServer };

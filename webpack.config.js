@@ -1,12 +1,12 @@
 const path = require("path");
 const dotenv = require("dotenv");
-const devCerts = require("office-addin-dev-certs");
 const CopyWebpackPlugin = require("copy-webpack-plugin");
 const HtmlWebpackPlugin = require("html-webpack-plugin");
 
 dotenv.config({ path: path.resolve(__dirname, ".env") });
 
 async function getHttpsOptions() {
+  const devCerts = require("office-addin-dev-certs");
   const httpsOptions = await devCerts.getHttpsServerOptions();
   return {
     ca: httpsOptions.ca,
