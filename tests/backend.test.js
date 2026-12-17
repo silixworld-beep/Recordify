@@ -513,3 +513,31 @@ test("GET /manifest.xml dynamically rewrites localhost URLs for hosted HTTPS dom
     assert.doesNotMatch(xml, /https:\/\/localhost:3000/);
   });
 });
+
+test("GET /setup-client.bat and GET /setup serve 1-click Windows installer with hosted URL", async () => {
+  await withTestServer({ geminiApiKey: "test-key", serveStatic: true }, async (baseUrl) => {
+    const batRes = await fetch(`${baseUrl}/setup-client.bat`, {
+      headers: {
+        "x-forwarded-host": "my-team-addin.onrender.com",
+        "x-forwarded-proto": "https",
+      },
+    });
+    assert.equal(batRes.status, 200);
+    assert.match(batRes.headers.get("content-disposition"), /setup-client\.bat/);
+    const batText = await batRes.text();
+    assert.match(batText, /set "DEFAULT_SERVER_URL=https:\/\/my-team-addin\.onrender\.com"/);
+    assert.match(batText, /\r\n/);
+
+    const setupRes = await fetch(`${baseUrl}/setup`, {
+      headers: {
+        "x-forwarded-host": "my-team-addin.onrender.com",
+        "x-forwarded-proto": "https",
+      },
+    });
+    assert.equal(setupRes.status, 200);
+    const html = await setupRes.text();
+    assert.match(html, /href="\/setup-client\.bat"/);
+    assert.match(html, /href="\/manifest\.xml"/);
+    assert.match(html, /https:\/\/my-team-addin\.onrender\.com/);
+  });
+});

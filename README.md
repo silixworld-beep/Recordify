@@ -192,11 +192,13 @@ A `render.yaml` Blueprint is included. In Render Web Service settings:
   - `GEMINI_API_KEY=<your-free-gemini-key>`
   - *(Optional for extra free audio quota on Render Free Tier 512 MB RAM)* `GROQ_API_KEY=<your-free-groq-key>` (uses Groq `whisper-large-v3-turbo` + `llama-3.3-70b-versatile` automatically as backup)
 
-Once deployed at `https://<your-app>.onrender.com`, download your hosted manifest directly from:
+Once deployed at `https://<your-app>.onrender.com`, share the setup page with any non-technical user:
 ```text
-https://<your-app>.onrender.com/manifest.xml
+https://<your-app>.onrender.com/setup
 ```
-*(The server automatically rewrites `https://localhost:3000` URLs in `manifest.xml` to your Render HTTPS domain.)* Upload that `manifest.xml` in Excel Desktop or Excel on the Web.
+From `/setup`, they can either:
+- **Windows Desktop Excel (1-Click)**: Download `setup-client.bat` (pre-configured with your Render URL) and double-click it. It downloads `manifest.xml` into `%LOCALAPPDATA%\HindiCallSummarizer` and registers it with Excel automatically (`Developer Add-ins`, plus `Shared Folder` if run as Administrator). *(Run `setup-client.bat --uninstall` to remove.)*
+- **Excel on the Web / Mac**: Download `manifest.xml` from `/manifest.xml` (automatically rewritten to your Render HTTPS domain) and upload it in Excel.
 
 ---
 

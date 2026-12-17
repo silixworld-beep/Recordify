@@ -304,22 +304,107 @@ function createApp(options = {}) {
     process.env.NODE_ENV === "production";
 
   const rootManifestPath = path.resolve(__dirname, "..", "manifest.xml");
+  const setupBatPath = path.resolve(__dirname, "..", "scripts", "setup-client.bat");
+
+  function getExternalOrigin(req) {
+    const host = (req.get("x-forwarded-host") || req.get("host") || "").trim();
+    if (!host) {
+      return "https://localhost:3000";
+    }
+    const forwardedProto = (req.get("x-forwarded-proto") || req.protocol || "https")
+      .split(",")[0]
+      .trim();
+    const isLocal = /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(host);
+    const proto = isLocal ? forwardedProto : "https";
+    return `${proto}://${host}`;
+  }
+
   app.get("/manifest.xml", (req, res) => {
     if (!fs.existsSync(rootManifestPath)) {
       return res.status(404).send("manifest.xml not found");
     }
     let xml = fs.readFileSync(rootManifestPath, "utf8");
-    const host = (req.get("x-forwarded-host") || req.get("host") || "").trim();
-    if (host && !/^localhost(:3000)?$/i.test(host)) {
-      const forwardedProto = (req.get("x-forwarded-proto") || req.protocol || "https")
-        .split(",")[0]
-        .trim();
-      const proto = host.startsWith("localhost") ? forwardedProto : "https";
-      const origin = `${proto}://${host}`;
+    const origin = getExternalOrigin(req);
+    if (!/^https:\/\/localhost:3000$/i.test(origin)) {
       xml = xml.replace(/https:\/\/localhost:3000/g, origin);
     }
     res.setHeader("Content-Type", "application/xml; charset=utf-8");
     return res.send(xml);
+  });
+
+  app.get("/setup-client.bat", (req, res) => {
+    if (!fs.existsSync(setupBatPath)) {
+      return res.status(404).send("setup-client.bat not found");
+    }
+    const origin = getExternalOrigin(req);
+    let bat = fs.readFileSync(setupBatPath, "utf8");
+    bat = bat.replace(/__DEFAULT_SERVER_URL__/g, origin);
+    bat = bat.replace(/\r?\n/g, "\r\n");
+    res.setHeader("Content-Type", "application/octet-stream");
+    res.setHeader("Content-Disposition", 'attachment; filename="setup-client.bat"');
+    return res.send(bat);
+  });
+
+  function escapeHtml(str) {
+    return String(str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  app.get("/setup", (req, res) => {
+    const safeOrigin = escapeHtml(getExternalOrigin(req));
+    const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hindi Call Summarizer — Setup</title>
+  <style>
+    body { font-family: "Segoe UI", system-ui, sans-serif; background: #f4f6f8; color: #111827; margin: 0; padding: 32px 16px; }
+    .wrap { max-width: 660px; margin: 0 auto; background: #fff; border: 1px solid #dfe4ea; border-radius: 12px; padding: 28px; box-shadow: 0 2px 10px rgba(0,0,0,0.04); }
+    h1 { margin: 0 0 6px; font-size: 22px; }
+    .sub { color: #5b6472; margin: 0 0 20px; font-size: 14px; }
+    .btns { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 22px; }
+    .btn { display: inline-block; padding: 11px 18px; border-radius: 8px; text-decoration: none; font-weight: 600; font-size: 14px; }
+    .btn-primary { background: #107c41; color: #fff; }
+    .btn-secondary { background: #f1f5f9; color: #111827; border: 1px solid #cbd5e1; }
+    .card { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 9px; padding: 16px; margin-bottom: 14px; }
+    .card h2 { margin: 0 0 8px; font-size: 15px; }
+    ol { margin: 0; padding-left: 20px; line-height: 1.6; font-size: 14px; }
+    code { background: #e2e8f0; padding: 2px 6px; border-radius: 4px; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Hindi Call Summarizer for Excel</h1>
+    <p class="sub">Server: <code>${safeOrigin}</code></p>
+    <div class="btns">
+      <a class="btn btn-primary" href="/setup-client.bat">Download Windows 1-Click Installer (.bat)</a>
+      <a class="btn btn-secondary" href="/manifest.xml" download="manifest.xml">Download manifest.xml (Web / Mac)</a>
+    </div>
+    <div class="card">
+      <h2>Windows Desktop Excel (1-Click Setup)</h2>
+      <ol>
+        <li>Click <strong>Download Windows 1-Click Installer (.bat)</strong> above.</li>
+        <li>Double-click <code>setup-client.bat</code> (if Windows SmartScreen appears, click <em>More info → Run anyway</em>).</li>
+        <li>Restart Microsoft Excel, then go to <strong>Home → Add-ins → More Add-ins → Developer Add-ins</strong> (or <strong>Shared Folder</strong>) and choose <strong>Hindi Call Summarizer</strong>.</li>
+      </ol>
+    </div>
+    <div class="card">
+      <h2>Excel on the Web (No Installer Needed)</h2>
+      <ol>
+        <li>Click <strong>Download manifest.xml</strong> above.</li>
+        <li>Open Excel at <code>excel.office.com</code> → <strong>Home → Add-ins → More Add-ins → My Add-ins → Upload My Add-in</strong> and select <code>manifest.xml</code>.</li>
+      </ol>
+    </div>
+  </div>
+</body>
+</html>`;
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    return res.send(html);
   });
 
   if (shouldServeStatic) {
