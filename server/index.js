@@ -16,6 +16,7 @@ const {
 const {
   analyzeCallAudioWithMeta,
   callGroqAudioTranscription,
+  extractErrorStatus,
   summarizeTranscriptWithCloudOrOffline,
 } = require("./gemini");
 const {
@@ -284,14 +285,22 @@ function createApp(options = {}) {
       res.setHeader("X-Summary-Language", language);
       return res.json(result);
     } catch (err) {
-      const status = Number(err?.status || err?.statusCode || 500);
-      const safeStatus = status >= 400 && status < 600 ? status : 500;
+      const extracted = extractErrorStatus(err);
+      const safeStatus = extracted >= 400 && extracted < 600 ? extracted : 500;
       console.error(
-        `[POST /api/analyze-call] Failed after ${Date.now() - startedAt}ms:`,
+        `[POST /api/analyze-call] Failed after ${Date.now() - startedAt}ms (status=${safeStatus}):`,
         err?.message || err
       );
+      let userMessage = err?.message || "Failed to analyze call audio.";
+      if (safeStatus === 429) {
+        userMessage =
+          "Free AI rate limit reached temporarily (429). Wait ~30 seconds and click Retry, or configure a free GROQ_API_KEY.";
+      } else if (safeStatus === 503 || safeStatus === 504) {
+        userMessage =
+          "AI service is temporarily busy or timed out. Please click Retry.";
+      }
       return res.status(safeStatus).json({
-        error: err?.message || "Failed to analyze call audio.",
+        error: userMessage,
       });
     }
   });

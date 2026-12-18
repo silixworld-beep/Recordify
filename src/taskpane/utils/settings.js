@@ -68,18 +68,22 @@ export function sanitizeSettings(raw = {}) {
   };
 }
 
+let memoryFallback = { ...DEFAULT_SETTINGS };
+
 export function loadSettings(storage = typeof localStorage !== "undefined" ? localStorage : null) {
   if (!storage) {
-    return { ...DEFAULT_SETTINGS };
+    return { ...memoryFallback };
   }
   try {
     const raw = storage.getItem(SETTINGS_STORAGE_KEY);
     if (!raw) {
-      return { ...DEFAULT_SETTINGS };
+      return { ...memoryFallback };
     }
-    return sanitizeSettings(JSON.parse(raw));
+    const parsed = sanitizeSettings(JSON.parse(raw));
+    memoryFallback = parsed;
+    return parsed;
   } catch {
-    return { ...DEFAULT_SETTINGS };
+    return { ...memoryFallback };
   }
 }
 
@@ -88,11 +92,12 @@ export function saveSettings(
   storage = typeof localStorage !== "undefined" ? localStorage : null
 ) {
   const clean = sanitizeSettings(settings);
+  memoryFallback = clean;
   if (storage) {
     try {
       storage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(clean));
     } catch {
-      // Ignore storage quota errors in restricted WebViews
+      // Ignore storage quota / tracking-prevention errors in restricted WebViews
     }
   }
   return clean;

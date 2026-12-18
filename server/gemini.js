@@ -187,8 +187,43 @@ function getModelRequestConfig(model, timeoutMs) {
   return config;
 }
 
+function extractErrorStatus(err) {
+  const numeric = Number(err?.status || err?.statusCode || 0);
+  if (numeric >= 400 && numeric < 600) {
+    return numeric;
+  }
+  const name = String(err?.name || "");
+  const message = String(err?.message || "");
+  if (/too many requests|\b429\b|resource_exhausted|quota/i.test(message)) {
+    return 429;
+  }
+  if (/service unavailable|\b503\b|high demand|overloaded/i.test(message)) {
+    return 503;
+  }
+  if (
+    name === "AbortError" ||
+    name === "TimeoutError" ||
+    /gateway timeout|\b504\b|timed out|aborted/i.test(message)
+  ) {
+    return 504;
+  }
+  if (/bad gateway|\b502\b/i.test(message)) {
+    return 502;
+  }
+  if (/request timeout|\b408\b/i.test(message)) {
+    return 408;
+  }
+  if (/not found|\b404\b/i.test(message)) {
+    return 404;
+  }
+  if (/internal server error|\b500\b/i.test(message)) {
+    return 500;
+  }
+  return 0;
+}
+
 function isRetryableModelFailure(err) {
-  const status = Number(err?.status || err?.statusCode || 0);
+  const status = extractErrorStatus(err);
   if ([404, 408, 429, 500, 502, 503, 504].includes(status)) {
     return true;
   }
@@ -197,10 +232,49 @@ function isRetryableModelFailure(err) {
   return (
     name === "AbortError" ||
     name === "TimeoutError" ||
-    /timeout|aborted|high demand|temporarily|unavailable|overloaded|quota|rate limit|resource_exhausted/i.test(
+    /retryable http error|too many requests|gateway timeout|service unavailable|bad gateway|request timeout|timeout|aborted|high demand|temporarily|unavailable|overloaded|quota|rate limit|resource_exhausted|econnreset|etimedout|fetch failed/i.test(
       message
     )
   );
+}
+
+const modelCooldowns = new Map();
+
+function clearModelCooldowns() {
+  modelCooldowns.clear();
+}
+
+function isModelInCooldown(cacheKey) {
+  const until = modelCooldowns.get(cacheKey);
+  if (!until) return false;
+  if (Date.now() >= until) {
+    modelCooldowns.delete(cacheKey);
+    return false;
+  }
+  return true;
+}
+
+function markModelCooldown(cacheKey, err) {
+  const status = extractErrorStatus(err);
+  const durationMs = status === 429 ? 60000 : 90000;
+  modelCooldowns.set(cacheKey, Date.now() + durationMs);
+}
+
+function orderCandidatesWithCooldown(candidates, keyTag, useCooldowns) {
+  if (!useCooldowns) {
+    return candidates;
+  }
+  const ready = [];
+  const cooled = [];
+  for (const model of candidates) {
+    if (isModelInCooldown(`${keyTag}:${model}`)) {
+      cooled.push(model);
+    } else {
+      ready.push(model);
+    }
+  }
+  // Prefer non-cooled models first; only fall back to cooled models if all are cooled
+  return ready.length > 0 ? [...ready, ...cooled] : candidates;
 }
 
 function createGeminiClient(apiKey, timeoutMs = DEFAULT_GEMINI_TIMEOUT_MS) {
@@ -385,15 +459,29 @@ async function summarizeTranscriptWithCloudOrOffline({
         keyLabel: `key#${idx + 1}`,
       }));
 
+  const useCooldowns = !aiClient;
+
   // 2. Try free text-only Gemini across keys & models (~100 tokens/call)
-  for (const { client, keyLabel } of clientsToTry) {
-    for (const candidateModel of candidateModels) {
+  for (let kIdx = 0; kIdx < clientsToTry.length; kIdx++) {
+    const { client, keyLabel } = clientsToTry[kIdx];
+    const orderedModels = orderCandidatesWithCooldown(
+      candidateModels,
+      `text:${kIdx}`,
+      useCooldowns
+    );
+    for (const candidateModel of orderedModels) {
+      const attemptTimeout =
+        enableFallback &&
+        (candidateModel === "gemini-3.8-flash" ||
+          candidateModel === "gemini-4-hydrogen")
+          ? Math.min(timeoutMs, 12000)
+          : timeoutMs;
       try {
         const analysis = await generateWithSingleModel({
           client,
           model: candidateModel,
           contents: [prompt],
-          timeoutMs,
+          timeoutMs: attemptTimeout,
         });
         return {
           analysis,
@@ -405,8 +493,11 @@ async function summarizeTranscriptWithCloudOrOffline({
         if (!isRetryableModelFailure(err)) {
           throw err;
         }
+        if (useCooldowns) {
+          markModelCooldown(`text:${kIdx}:${candidateModel}`, err);
+        }
         console.warn(
-          `[Hybrid Text Gemini] ${keyLabel}/${candidateModel} failed (${err?.status || err?.name}): ${err?.message?.slice(0, 100)}`
+          `[Hybrid Text Gemini] ${keyLabel}/${candidateModel} failed (${extractErrorStatus(err) || err?.name}): ${err?.message?.slice(0, 100)}`
         );
       }
     }
@@ -472,11 +563,24 @@ async function analyzeCallAudioWithMeta({
   const clientsToTry = aiClient
     ? [{ client: aiClient }]
     : keyList.map((k) => ({ client: createGeminiClient(k, timeoutMs) }));
+  const useCooldowns = !aiClient;
 
   let lastError = null;
-  for (const { client } of clientsToTry) {
-    for (let i = 0; i < candidates.length; i++) {
-      const candidateModel = candidates[i];
+  for (let kIdx = 0; kIdx < clientsToTry.length; kIdx++) {
+    const { client } = clientsToTry[kIdx];
+    const orderedModels = orderCandidatesWithCooldown(
+      candidates,
+      `audio:${kIdx}`,
+      useCooldowns
+    );
+    for (let i = 0; i < orderedModels.length; i++) {
+      const candidateModel = orderedModels[i];
+      const attemptTimeout =
+        enableFallback &&
+        (candidateModel === "gemini-3.8-flash" ||
+          candidateModel === "gemini-4-hydrogen")
+          ? Math.min(timeoutMs, 12000)
+          : timeoutMs;
       try {
         const analysis = await generateWithSingleModel({
           client,
@@ -490,7 +594,7 @@ async function analyzeCallAudioWithMeta({
             },
             prompt,
           ],
-          timeoutMs,
+          timeoutMs: attemptTimeout,
         });
         return {
           analysis,
@@ -500,12 +604,16 @@ async function analyzeCallAudioWithMeta({
         };
       } catch (err) {
         lastError = err;
-        const hasMore = i < candidates.length - 1 || clientsToTry.length > 1;
+        if (useCooldowns && isRetryableModelFailure(err)) {
+          markModelCooldown(`audio:${kIdx}:${candidateModel}`, err);
+        }
+        const hasMore =
+          i < orderedModels.length - 1 || kIdx < clientsToTry.length - 1;
         if (!hasMore || !isRetryableModelFailure(err)) {
           throw err;
         }
         console.warn(
-          `[Gemini Fallback] Model "${candidateModel}" failed (${err?.status || err?.name}: ${err?.message?.slice(0, 120)}). Trying next fallback...`
+          `[Gemini Fallback] Model "${candidateModel}" failed (${extractErrorStatus(err) || err?.name}: ${err?.message?.slice(0, 120)}). Trying next fallback...`
         );
       }
     }
@@ -528,4 +636,7 @@ module.exports = {
   analyzeCallAudioWithMeta,
   summarizeTranscriptWithCloudOrOffline,
   callGroqAudioTranscription,
+  extractErrorStatus,
+  isRetryableModelFailure,
+  clearModelCooldowns,
 };

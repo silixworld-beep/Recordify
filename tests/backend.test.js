@@ -15,6 +15,9 @@ const {
   analyzeCallAudio,
   buildAnalysisPrompt,
   buildTranscriptAnalysisPrompt,
+  clearModelCooldowns,
+  extractErrorStatus,
+  isRetryableModelFailure,
   normalizeAnalysisResult,
 } = require("../server/gemini");
 const { classifyOfflineFromTranscript } = require("../server/offlineClassifier");
@@ -540,4 +543,100 @@ test("GET /setup-client.bat and GET /setup serve 1-click Windows installer with 
     assert.match(html, /href="\/manifest\.xml"/);
     assert.match(html, /https:\/\/my-team-addin\.onrender\.com/);
   });
+});
+
+test("POST /api/analyze-call handles Retryable HTTP Error: Too Many Requests fallback and 429 status", async () => {
+  clearModelCooldowns();
+  assert.equal(
+    extractErrorStatus(new Error("Retryable HTTP Error: Too Many Requests")),
+    429
+  );
+  assert.equal(
+    extractErrorStatus(new Error("Retryable HTTP Error: Gateway Timeout")),
+    504
+  );
+  assert.equal(
+    isRetryableModelFailure(new Error("Retryable HTTP Error: Too Many Requests")),
+    true
+  );
+
+  // 1. Primary fails with status-less Retryable HTTP Error: Too Many Requests -> fallback succeeds
+  const attempted = [];
+  const fallbackClient = {
+    models: {
+      async generateContent(params) {
+        attempted.push(params.model);
+        if (params.model === "gemini-3.8-flash") {
+          throw new Error("Retryable HTTP Error: Too Many Requests");
+        }
+        return {
+          text: JSON.stringify({
+            conversation_occurred: true,
+            detected_status: "Connected",
+            summary: "Order confirmed for Friday.",
+            action_item: "",
+          }),
+        };
+      },
+    },
+  };
+
+  await withTestServer(
+    {
+      geminiApiKey: "test-key",
+      whisperAvailable: false,
+      aiClient: fallbackClient,
+      enableFallback: true,
+    },
+    async (baseUrl) => {
+      const form = new FormData();
+      form.append(
+        "audio",
+        new Blob([createValidWavBuffer()], { type: "audio/wav" }),
+        "call.wav"
+      );
+      form.append("model", "gemini-3.8-flash");
+      const res = await fetch(`${baseUrl}/api/analyze-call`, {
+        method: "POST",
+        body: form,
+      });
+      assert.equal(res.status, 200);
+      assert.deepEqual(attempted, ["gemini-3.8-flash", "gemini-3.1-flash-lite"]);
+      assert.equal(res.headers.get("x-gemini-model"), "gemini-3.1-flash-lite");
+    }
+  );
+
+  // 2. All models fail with 429 -> returns clean HTTP 429 (not 500)
+  const all429Client = {
+    models: {
+      async generateContent() {
+        throw new Error("Retryable HTTP Error: Too Many Requests");
+      },
+    },
+  };
+
+  await withTestServer(
+    {
+      geminiApiKey: "test-key",
+      whisperAvailable: false,
+      aiClient: all429Client,
+      enableFallback: true,
+    },
+    async (baseUrl) => {
+      const form = new FormData();
+      form.append(
+        "audio",
+        new Blob([createValidWavBuffer()], { type: "audio/wav" }),
+        "call.wav"
+      );
+      form.append("model", "gemini-3.8-flash");
+      const res = await fetch(`${baseUrl}/api/analyze-call`, {
+        method: "POST",
+        body: form,
+      });
+      assert.equal(res.status, 429);
+      const body = await res.json();
+      assert.match(body.error, /rate limit/i);
+    }
+  );
 });

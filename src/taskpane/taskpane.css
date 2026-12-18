@@ -570,6 +570,28 @@ body {
   cursor: not-allowed;
 }
 
+.secondary-btn {
+  width: 100%;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  padding: 9px 14px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text);
+  background: #fff;
+  cursor: pointer;
+}
+
+.secondary-btn:hover:not(:disabled) {
+  background: #f8fafc;
+  border-color: var(--emerald);
+}
+
+.secondary-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
 .recent-text {
   font-size: 12px;
   color: var(--text);

@@ -25,8 +25,11 @@ const state = {
   settings: { ...DEFAULT_SETTINGS },
   recorder: null,
   timerInterval: null,
+  keepAliveInterval: null,
   recordingStartedAt: 0,
   lastAnalysis: null,
+  pendingRecording: null,
+  whisperAvailable: false,
   lastAutoPopulatedPhone: "",
   phoneEditedManually: false,
   isAnalyzing: false,
@@ -61,6 +64,7 @@ function cacheElements() {
     "micLevelBar",
     "cancelRecordBtn",
     "statusBanner",
+    "retryAnalyzeBtn",
     "previewCard",
     "conversationBadge",
     "statusSelect",
@@ -280,34 +284,74 @@ function updateMicMeter(level) {
   els.micLevelPct.textContent = `${safeLevel}%`;
 }
 
-async function checkBackendHealth() {
+async function checkBackendHealth({ retriesLeft = 8, isInitial = false } = {}) {
   try {
-    const res = await fetch("/api/health");
+    const controller = new AbortController();
+    const tid = setTimeout(() => controller.abort(), 12000);
+    let res;
+    try {
+      res = await fetch("/api/health", { signal: controller.signal });
+    } finally {
+      clearTimeout(tid);
+    }
     if (!res.ok) {
       throw new Error(`HTTP ${res.status}`);
     }
     const data = await res.json();
+    state.whisperAvailable = Boolean(data.whisperAvailable);
+
+    const autoOption = els.pipelineSelect.querySelector('option[value="auto"]');
+    const hybridOption = els.pipelineSelect.querySelector('option[value="hybrid"]');
+    if (autoOption) {
+      autoOption.textContent = data.whisperAvailable
+        ? "Free Hybrid (Local Whisper)"
+        : "Cloud Auto (Gemini)";
+    }
+    if (hybridOption) {
+      hybridOption.disabled = !data.whisperAvailable;
+      hybridOption.textContent = data.whisperAvailable
+        ? "Local Whisper + Free Text"
+        : "Local Whisper (PC Only)";
+    }
+
     if (data.whisperAvailable && data.apiKeyConfigured) {
       els.backendStatusPill.textContent = "Free Hybrid Ready";
       els.backendStatusPill.className = "pill pill-success";
     } else if (data.whisperAvailable) {
       els.backendStatusPill.textContent = "Offline Whisper Ready";
       els.backendStatusPill.className = "pill pill-success";
-    } else if (data.apiKeyConfigured) {
-      els.backendStatusPill.textContent = "Gemini Ready";
+    } else if (data.apiKeyConfigured || data.groqConfigured) {
+      els.backendStatusPill.textContent = "Cloud AI Ready";
       els.backendStatusPill.className = "pill pill-success";
     } else {
       els.backendStatusPill.textContent = "API Key Missing";
       els.backendStatusPill.className = "pill pill-warning";
       showBanner(
         "error",
-        "GEMINI_API_KEY is not set in .env and local Whisper is unavailable."
+        "GEMINI_API_KEY is not set in server environment."
       );
     }
   } catch {
-    els.backendStatusPill.textContent = "Backend Offline";
-    els.backendStatusPill.className = "pill pill-danger";
+    if (retriesLeft > 0) {
+      if (isInitial || els.backendStatusPill.textContent === "Checking API...") {
+        els.backendStatusPill.textContent = "Waking Server...";
+        els.backendStatusPill.className = "pill pill-warning";
+      }
+      setTimeout(() => checkBackendHealth({ retriesLeft: retriesLeft - 1 }), 3500);
+    } else {
+      els.backendStatusPill.textContent = "Backend Offline";
+      els.backendStatusPill.className = "pill pill-danger";
+    }
   }
+}
+
+function startKeepAliveHeartbeat() {
+  if (state.keepAliveInterval) {
+    clearInterval(state.keepAliveInterval);
+  }
+  state.keepAliveInterval = setInterval(() => {
+    fetch("/api/health").catch(() => {});
+  }, 240000);
 }
 
 async function handleWriteToExcel(analysisOverride = null) {
@@ -362,37 +406,46 @@ async function handleWriteToExcel(analysisOverride = null) {
 }
 
 async function analyzeRecordedAudio(audioBlob) {
-  const formData = new FormData();
-  formData.append("audio", audioBlob, "speakerphone-call.wav");
-  formData.append("language", state.settings.language);
-  formData.append("model", state.settings.model);
-  formData.append("pipeline", state.settings.pipeline);
-  formData.append("mimeType", "audio/wav");
-
   const phone = els.phoneNumberInput.value.trim();
-  if (phone) {
-    formData.append("phoneNumber", phone);
-  }
 
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 120000);
+  async function postOnce() {
+    const formData = new FormData();
+    formData.append("audio", audioBlob, "speakerphone-call.wav");
+    formData.append("language", state.settings.language);
+    formData.append("model", state.settings.model);
+    formData.append("pipeline", state.settings.pipeline);
+    formData.append("mimeType", "audio/wav");
+    if (phone) {
+      formData.append("phoneNumber", phone);
+    }
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 120000);
+    try {
+      return await fetch("/api/analyze-call", {
+        method: "POST",
+        body: formData,
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  }
 
   let response;
   try {
-    response = await fetch("/api/analyze-call", {
-      method: "POST",
-      body: formData,
-      signal: controller.signal,
-    });
+    response = await postOnce();
+    if ([502, 503, 504].includes(response.status)) {
+      await new Promise((r) => setTimeout(r, 2000));
+      response = await postOnce();
+    }
   } catch (err) {
     if (err && err.name === "AbortError") {
       throw new Error(
-        "Analysis timed out. Check backend terminal logs and retry."
+        "Analysis timed out. Your recording is saved — click Retry below."
       );
     }
     throw err;
-  } finally {
-    clearTimeout(timeoutId);
   }
 
   const payload = await response.json().catch(() => ({}));
@@ -405,8 +458,59 @@ async function analyzeRecordedAudio(audioBlob) {
   return { payload, modelUsed, fallbackUsed };
 }
 
+async function processSavedRecording(recording) {
+  setRecorderUIState("analyzing");
+  state.isAnalyzing = true;
+  els.retryAnalyzeBtn.classList.add("hidden");
+  const useLocalWhisper =
+    state.whisperAvailable && state.settings.pipeline !== "gemini-audio";
+  showBanner(
+    "info",
+    useLocalWhisper
+      ? "Transcribing locally with Whisper & summarizing..."
+      : "Encoding WAV audio and summarizing call with AI..."
+  );
+
+  try {
+    const { payload: analysis, modelUsed, fallbackUsed } =
+      await analyzeRecordedAudio(recording.blob);
+    state.pendingRecording = null;
+    populatePreviewCard(analysis);
+
+    const modelNote =
+      modelUsed === "local-whisper-vad"
+        ? " (local VAD: 0 API tokens)"
+        : modelUsed === "whisper+offline-fallback"
+          ? " (offline fallback)"
+          : fallbackUsed && modelUsed
+            ? ` (${modelUsed})`
+            : "";
+
+    if (!state.settings.reviewBeforeWriting) {
+      await handleWriteToExcel(analysis);
+    } else {
+      showBanner(
+        "info",
+        analysis.conversation_occurred
+          ? `Summary ready${modelNote}. Review or edit below, then click Write to Excel.`
+          : `Detected "${analysis.detected_status}"${modelNote}. Review below and click Write to Excel.`
+      );
+    }
+  } catch (err) {
+    if (state.pendingRecording) {
+      els.retryAnalyzeBtn.classList.remove("hidden");
+    }
+    showBanner("error", err?.message || "Call analysis failed.");
+  } finally {
+    state.isAnalyzing = false;
+    setRecorderUIState("idle");
+  }
+}
+
 async function startRecordingFlow() {
   showBanner("", "");
+  state.pendingRecording = null;
+  els.retryAnalyzeBtn.classList.add("hidden");
   if (!state.recorder) {
     state.recorder = createWavRecorder({
       onLevel: updateMicMeter,
@@ -444,52 +548,34 @@ async function stopAndSummarizeFlow() {
   }
 
   clearInterval(state.timerInterval);
-  setRecorderUIState("analyzing");
-  state.isAnalyzing = true;
-  showBanner(
-    "info",
-    state.settings.pipeline === "gemini-audio"
-      ? "Encoding WAV audio and summarizing call with Gemini..."
-      : "Transcribing locally with Whisper & summarizing..."
-  );
 
+  let recording;
   try {
-    const recording = await state.recorder.stop();
+    recording = await state.recorder.stop();
     updateMicMeter(0);
-
-    if (!recording || !recording.blob || recording.durationMs < 350) {
-      throw new Error("Recording was too short. Please capture at least 1 second of audio.");
-    }
-
-    const { payload: analysis, modelUsed, fallbackUsed } =
-      await analyzeRecordedAudio(recording.blob);
-    populatePreviewCard(analysis);
-
-    const modelNote =
-      modelUsed === "local-whisper-vad"
-        ? " (local VAD: 0 API tokens)"
-        : modelUsed === "whisper+offline-fallback"
-          ? " (offline fallback)"
-          : fallbackUsed && modelUsed
-            ? ` (${modelUsed})`
-            : "";
-
-    if (!state.settings.reviewBeforeWriting) {
-      await handleWriteToExcel(analysis);
-    } else {
-      showBanner(
-        "info",
-        analysis.conversation_occurred
-          ? `Summary ready${modelNote}. Review or edit below, then click Write to Excel.`
-          : `Detected "${analysis.detected_status}"${modelNote}. Review below and click Write to Excel.`
-      );
-    }
   } catch (err) {
-    showBanner("error", err?.message || "Call analysis failed.");
-  } finally {
-    state.isAnalyzing = false;
     setRecorderUIState("idle");
+    showBanner("error", err?.message || "Failed to stop microphone recording.");
+    return;
   }
+
+  if (!recording || !recording.blob || recording.durationMs < 350) {
+    setRecorderUIState("idle");
+    showBanner("error", "Recording was too short. Please capture at least 1 second of audio.");
+    return;
+  }
+
+  if (recording.peak === 0) {
+    setRecorderUIState("idle");
+    showBanner(
+      "error",
+      "Microphone captured 0% sound (hardware muted or wrong mic device). Check Windows mic permissions/input."
+    );
+    return;
+  }
+
+  state.pendingRecording = recording;
+  await processSavedRecording(recording);
 }
 
 function cancelRecordingFlow() {
@@ -600,6 +686,11 @@ function bindEvents() {
   });
 
   els.cancelRecordBtn.addEventListener("click", cancelRecordingFlow);
+  els.retryAnalyzeBtn.addEventListener("click", () => {
+    if (state.pendingRecording && !state.isAnalyzing) {
+      processSavedRecording(state.pendingRecording);
+    }
+  });
 
   els.statusSelect.addEventListener("change", updatePreviewCardVisuals);
   els.summaryTextarea.addEventListener("input", updatePreviewCardVisuals);
@@ -614,7 +705,8 @@ async function initApp() {
   renderSettingsToUI();
   bindEvents();
   updatePhoneHint();
-  checkBackendHealth();
+  checkBackendHealth({ retriesLeft: 8, isInitial: true });
+  startKeepAliveHeartbeat();
 
   if (isExcelHostAvailable()) {
     await syncPhoneFromExcelSelection({ force: true });

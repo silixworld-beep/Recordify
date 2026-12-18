@@ -15,6 +15,7 @@ const FALLBACK_MODELS = [
   "gemini-3.1-flash-lite",
   "gemini-3.5-flash-lite",
   "gemini-3-flash-preview",
+  "gemini-4-hydrogen",
 ];
 // Text-only summaries work fast and stay well within free-tier RPM/RPD on Lite models first
 const TEXT_MODEL_PRIORITY = [

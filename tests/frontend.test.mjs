@@ -24,8 +24,10 @@ import {
   resolveTargetRowPlan,
 } from "../src/taskpane/excel/excelPlanner.js";
 import {
+  computeAudioStats,
   downsampleFloat32Buffer,
   encodeWavBytesFromFloat32,
+  trimSilenceFromFloat32,
 } from "../src/taskpane/audio/wavEncoder.js";
 
 test("phone normalization strips spaces, dashes, parentheses, +91, and leading zeros", () => {
@@ -257,4 +259,13 @@ test("WAV encoder downsamples and emits valid 16kHz mono PCM RIFF/WAVE bytes", (
   assert.equal(view.getUint32(24, true), 16000); // Sample rate
   assert.equal(view.getUint16(34, true), 16); // Bits per sample
   assert.equal(view.getUint32(40, true), 3200); // Data byte size
+
+  // Silence trimming removes excess leading/trailing silence while keeping padding
+  const padded = new Float32Array(16000 * 4);
+  padded.fill(0.4, 16000 * 2, 16000 * 2 + 8000); // 0.5s active audio at t=2.0s..2.5s
+  const trimmed = trimSilenceFromFloat32(padded, 16000, 0.25, 0.01);
+  assert.ok(trimmed.length < padded.length);
+  assert.ok(trimmed.length >= 8000);
+  const stats = computeAudioStats(trimmed);
+  assert.ok(stats.peak >= 0.39);
 });

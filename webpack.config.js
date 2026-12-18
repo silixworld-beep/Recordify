@@ -81,6 +81,10 @@ module.exports = async (env, options) => {
             from: "manifest.xml",
             to: "manifest.xml",
           },
+          {
+            from: "src/taskpane/audio/pcm-processor.js",
+            to: "pcm-processor.js",
+          },
         ],
       }),
     ],

@@ -11,6 +11,59 @@ export function mergeFloat32Chunks(chunks) {
   return merged;
 }
 
+export function computeAudioStats(samples) {
+  if (!samples || samples.length === 0) {
+    return { peak: 0, rms: 0 };
+  }
+  let peak = 0;
+  let sumSquares = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const abs = Math.abs(samples[i]);
+    if (abs > peak) peak = abs;
+    sumSquares += samples[i] * samples[i];
+  }
+  return {
+    peak,
+    rms: Math.sqrt(sumSquares / samples.length),
+  };
+}
+
+export function trimSilenceFromFloat32(
+  samples,
+  sampleRate = TARGET_SAMPLE_RATE,
+  paddingSec = 0.35,
+  threshold = 0.008
+) {
+  if (!samples || samples.length === 0) {
+    return samples;
+  }
+  let firstActive = -1;
+  for (let i = 0; i < samples.length; i++) {
+    if (Math.abs(samples[i]) >= threshold) {
+      firstActive = i;
+      break;
+    }
+  }
+  if (firstActive === -1) {
+    // Entire recording is below threshold (quiet/silent): cap at 3s so it stays tiny
+    const cap = Math.min(samples.length, Math.round(sampleRate * 3));
+    return samples.subarray(0, cap);
+  }
+
+  let lastActive = firstActive;
+  for (let i = samples.length - 1; i >= firstActive; i--) {
+    if (Math.abs(samples[i]) >= threshold) {
+      lastActive = i;
+      break;
+    }
+  }
+
+  const padSamples = Math.round(sampleRate * paddingSec);
+  const start = Math.max(0, firstActive - padSamples);
+  const end = Math.min(samples.length, lastActive + padSamples + 1);
+  return samples.subarray(start, end);
+}
+
 export function downsampleFloat32Buffer(
   buffer,
   inputSampleRate,
@@ -40,7 +93,10 @@ export function downsampleFloat32Buffer(
       accum += buffer[i];
       count++;
     }
-    result[offsetResult] = count > 0 ? accum / count : buffer[Math.min(offsetBuffer, buffer.length - 1)];
+    result[offsetResult] =
+      count > 0
+        ? accum / count
+        : buffer[Math.min(offsetBuffer, buffer.length - 1)];
     offsetResult++;
     offsetBuffer = nextOffsetBuffer;
   }
@@ -65,29 +121,27 @@ export function encodeWavBytesFromFloat32(
     }
   }
 
-  // RIFF chunk descriptor
   writeAscii(0, "RIFF");
   view.setUint32(4, 36 + dataByteLength, true);
   writeAscii(8, "WAVE");
 
-  // fmt sub-chunk
   writeAscii(12, "fmt ");
-  view.setUint32(16, 16, true); // PCM subchunk size
-  view.setUint16(20, 1, true); // AudioFormat = 1 (PCM)
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
   view.setUint16(22, numChannels, true);
   view.setUint32(24, sampleRate, true);
-  view.setUint32(28, sampleRate * numChannels * bytesPerSample, true); // ByteRate
-  view.setUint16(32, numChannels * bytesPerSample, true); // BlockAlign
+  view.setUint32(28, sampleRate * numChannels * bytesPerSample, true);
+  view.setUint16(32, numChannels * bytesPerSample, true);
   view.setUint16(34, bitsPerSample, true);
 
-  // data sub-chunk
   writeAscii(36, "data");
   view.setUint32(40, dataByteLength, true);
 
   let offset = 44;
   for (let i = 0; i < samples.length; i++) {
     const clamped = Math.max(-1, Math.min(1, samples[i]));
-    const int16 = clamped < 0 ? Math.round(clamped * 0x8000) : Math.round(clamped * 0x7fff);
+    const int16 =
+      clamped < 0 ? Math.round(clamped * 0x8000) : Math.round(clamped * 0x7fff);
     view.setInt16(offset, int16, true);
     offset += 2;
   }
@@ -101,17 +155,22 @@ export function encodeWavBlobFromChunks(
   targetSampleRate = TARGET_SAMPLE_RATE
 ) {
   const merged = mergeFloat32Chunks(chunks);
+  const rawStats = computeAudioStats(merged);
   const effectiveRate =
     inputSampleRate && inputSampleRate > targetSampleRate
       ? targetSampleRate
       : inputSampleRate || targetSampleRate;
   const resampled = downsampleFloat32Buffer(merged, inputSampleRate, effectiveRate);
-  const wavBytes = encodeWavBytesFromFloat32(resampled, effectiveRate);
+  const trimmed = trimSilenceFromFloat32(resampled, effectiveRate);
+  const wavBytes = encodeWavBytesFromFloat32(trimmed, effectiveRate);
+
   return {
     blob: new Blob([wavBytes], { type: "audio/wav" }),
     sampleRate: effectiveRate,
-    sampleCount: resampled.length,
-    durationMs: Math.round((resampled.length / effectiveRate) * 1000),
+    sampleCount: trimmed.length,
+    durationMs: Math.round((trimmed.length / effectiveRate) * 1000),
+    peak: rawStats.peak,
+    rms: rawStats.rms,
   };
 }
 
@@ -119,7 +178,8 @@ export function createWavRecorder({ onLevel, onError } = {}) {
   let mediaStream = null;
   let audioContext = null;
   let sourceNode = null;
-  let processorNode = null;
+  let workletNode = null;
+  let legacyProcessorNode = null;
   let analyserNode = null;
   let muteGainNode = null;
   let rafId = null;
@@ -128,45 +188,38 @@ export function createWavRecorder({ onLevel, onError } = {}) {
   let isRecording = false;
   let inputSampleRate = 48000;
 
+  function disconnectSafe(node) {
+    if (!node) return;
+    try {
+      node.disconnect();
+    } catch {
+      // Ignore already disconnected
+    }
+  }
+
   function cleanup() {
     isRecording = false;
     if (rafId !== null && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(rafId);
       rafId = null;
     }
-    if (processorNode) {
-      processorNode.onaudioprocess = null;
-      try {
-        processorNode.disconnect();
-      } catch {
-        // Ignore already disconnected
-      }
-      processorNode = null;
+    if (workletNode) {
+      workletNode.port.onmessage = null;
+      disconnectSafe(workletNode);
+      workletNode = null;
     }
-    if (analyserNode) {
-      try {
-        analyserNode.disconnect();
-      } catch {
-        // Ignore
-      }
-      analyserNode = null;
+    if (legacyProcessorNode) {
+      legacyProcessorNode.onaudioprocess = null;
+      disconnectSafe(legacyProcessorNode);
+      legacyProcessorNode = null;
     }
-    if (muteGainNode) {
-      try {
-        muteGainNode.disconnect();
-      } catch {
-        // Ignore
-      }
-      muteGainNode = null;
-    }
-    if (sourceNode) {
-      try {
-        sourceNode.disconnect();
-      } catch {
-        // Ignore
-      }
-      sourceNode = null;
-    }
+    disconnectSafe(analyserNode);
+    analyserNode = null;
+    disconnectSafe(muteGainNode);
+    muteGainNode = null;
+    disconnectSafe(sourceNode);
+    sourceNode = null;
+
     if (mediaStream) {
       mediaStream.getTracks().forEach((track) => track.stop());
       mediaStream = null;
@@ -193,7 +246,6 @@ export function createWavRecorder({ onLevel, onError } = {}) {
       sumSquares += normalized * normalized;
     }
     const rms = Math.sqrt(sumSquares / data.length);
-    // Boost gentle mic RMS into a clear 0..100 UI scale
     const level = Math.min(100, Math.round(rms * 320));
     if (typeof onLevel === "function") {
       onLevel(level);
@@ -214,7 +266,6 @@ export function createWavRecorder({ onLevel, onError } = {}) {
     chunks = [];
     try {
       try {
-        // Disable noiseSuppression so ringtones and carrier IVR voices stay intact; keep autoGainControl for speakerphone clarity.
         mediaStream = await navigator.mediaDevices.getUserMedia({
           audio: {
             channelCount: 1,
@@ -239,22 +290,43 @@ export function createWavRecorder({ onLevel, onError } = {}) {
       analyserNode.fftSize = 1024;
       analyserNode.smoothingTimeConstant = 0.65;
 
-      processorNode = audioContext.createScriptProcessor(4096, 1, 1);
       muteGainNode = audioContext.createGain();
       muteGainNode.gain.value = 0;
 
-      processorNode.onaudioprocess = (event) => {
-        if (!isRecording) {
-          return;
+      let attachedWorklet = false;
+      if (audioContext.audioWorklet && typeof AudioWorkletNode === "function") {
+        try {
+          await audioContext.audioWorklet.addModule("pcm-processor.js");
+          workletNode = new AudioWorkletNode(audioContext, "pcm-capture-processor");
+          workletNode.port.onmessage = (event) => {
+            if (isRecording && event.data) {
+              chunks.push(event.data);
+            }
+          };
+          sourceNode.connect(analyserNode);
+          analyserNode.connect(workletNode);
+          workletNode.connect(muteGainNode);
+          muteGainNode.connect(audioContext.destination);
+          attachedWorklet = true;
+        } catch {
+          workletNode = null;
         }
-        const channelData = event.inputBuffer.getChannelData(0);
-        chunks.push(new Float32Array(channelData));
-      };
+      }
 
-      sourceNode.connect(analyserNode);
-      analyserNode.connect(processorNode);
-      processorNode.connect(muteGainNode);
-      muteGainNode.connect(audioContext.destination);
+      if (!attachedWorklet && typeof audioContext.createScriptProcessor === "function") {
+        legacyProcessorNode = audioContext.createScriptProcessor(4096, 1, 1);
+        legacyProcessorNode.onaudioprocess = (event) => {
+          if (!isRecording) {
+            return;
+          }
+          const channelData = event.inputBuffer.getChannelData(0);
+          chunks.push(new Float32Array(channelData));
+        };
+        sourceNode.connect(analyserNode);
+        analyserNode.connect(legacyProcessorNode);
+        legacyProcessorNode.connect(muteGainNode);
+        muteGainNode.connect(audioContext.destination);
+      }
 
       startedAt = Date.now();
       isRecording = true;
@@ -284,6 +356,8 @@ export function createWavRecorder({ onLevel, onError } = {}) {
       mimeType: "audio/wav",
       sampleRate: encoded.sampleRate,
       durationMs: Math.max(elapsedMs, encoded.durationMs),
+      peak: encoded.peak,
+      rms: encoded.rms,
     };
   }
 
